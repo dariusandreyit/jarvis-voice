@@ -93,7 +93,10 @@ class Brain:
         addressing = "\n".join(lines) or "(none yet)"
         about_file = HOME / "about-you.md"
         about = about_file.read_text(encoding="utf-8").strip() if about_file.exists() else ABOUT_DEFAULT
+        learning = {"yes": "ON", "no": "OFF"}.get(
+            getattr(self, "learning", lambda: "ask")(), "not decided yet (they'll be asked)")
         prompt = PERSONA.read_text(encoding="utf-8").replace("{about_you}", about) \
+            .replace("{learning}", learning) \
             .replace("{user}", self.user_name) \
             .replace("{memory}", memory).replace("{addressing}", addressing)
         if self.recent:

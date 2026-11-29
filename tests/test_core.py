@@ -643,3 +643,49 @@ def test_updater_waits_for_quiet(monkeypatch, tmp_path):
     if u.ready and u.idle():
         u._apply()
     assert ran and quit_
+
+
+def _profile_sandbox(monkeypatch, tmp_path):
+    import jarvis.config as config
+    import jarvis.profile as profile
+    monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.json")
+    monkeypatch.setattr(profile, "HOME", tmp_path)
+    for name, attr in (("heard.jsonl", "HEARD"), ("about-you.md", "ABOUT"),
+                       ("profile_state.json", "STATE")):
+        monkeypatch.setattr(profile, attr, tmp_path / name)
+    return profile, config.Config()
+
+
+def test_learning_needs_permission(monkeypatch, tmp_path):
+    profile, cfg = _profile_sandbox(monkeypatch, tmp_path)
+    cfg.learn_about_you = "ask"
+    profile.note(cfg, "Jarvis, open my portfolio")
+    assert not profile.HEARD.exists()            # nothing recorded before a yes
+    cfg.learn_about_you = "no"
+    profile.note(cfg, "Jarvis, open my portfolio")
+    assert not profile.HEARD.exists()
+    cfg.learn_about_you = "yes"
+    for i in range(profile.FIRST_AFTER):
+        profile.note(cfg, f"line number {i}")
+    assert profile.due(cfg)
+    cfg.learn_about_you = "no"
+    assert not profile.due(cfg)
+
+
+def test_learning_writes_profile_and_forgets(monkeypatch, tmp_path):
+    profile, cfg = _profile_sandbox(monkeypatch, tmp_path)
+    cfg.learn_about_you = "yes"
+    profile.note(cfg, "yeah send it, Jarvis")
+    answer = "# How {user} talks\n- Says \"yeah, send it\" to confirm.\nVOCAB: Outpaint, Booky"
+    profile.apply_result(cfg, answer, learned_up_to=10**10)
+    assert "send it" in profile.ABOUT.read_text(encoding="utf-8")
+    assert "VOCAB" not in profile.ABOUT.read_text(encoding="utf-8")
+    assert cfg.vocab == "Outpaint, Booky"
+    assert not profile.due(cfg)                  # just learned
+    assert "send it" in profile.summary()
+    import pytest
+    with pytest.raises(ValueError):
+        profile.apply_result(cfg, "sorry, I can't", learned_up_to=0)
+    gone = profile.forget(cfg)
+    assert "about-you.md" in gone and "heard.jsonl" in gone and "vocab setting" in gone
+    assert not profile.ABOUT.exists() and not profile.HEARD.exists() and cfg.vocab == ""

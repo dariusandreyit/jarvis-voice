@@ -411,11 +411,42 @@ def build(app: "App"):
         return _text("remembered")
     remember.handler = acting(remember.handler)
 
+    @tool("set_learning", "The user said you may (on=true) or may not (on=false) learn about "
+          "them: how they talk and personal things they tell you. Only on their clear words.",
+          {"on": bool})
+    async def set_learning(args):
+        app.cfg.learn_about_you = "yes" if args["on"] else "no"
+        app.cfg.save()
+        return _text("learning on: I'll learn how they talk, on this PC only" if args["on"]
+                     else "learning off: nothing new is recorded; what I know stays until "
+                          "they ask me to forget it")
+
+    @tool("what_i_know_about_you", "Everything you've learned about the user (their profile, "
+          "remembered facts). For 'what do you know about me'. Summarise it briefly aloud.", {})
+    async def what_i_know(args):
+        from . import profile
+        return _text(profile.summary())
+
+    @tool("forget_everything_about_user", "Delete everything you've learned about the user "
+          "(profile, remembered facts, recorded lines, name list). Irreversible: call only "
+          "after you asked 'Delete everything I know about you?' and they said yes.",
+          {"confirmed": bool})
+    async def forget_me(args):
+        if not args.get("confirmed"):
+            return _text("not deleted: ask them to confirm first")
+        from . import profile
+        gone = profile.forget(app.cfg)
+        app.cfg.learn_about_you = "no"
+        app.cfg.save()
+        app.forget_conversation()
+        return _text("deleted: " + (", ".join(gone) or "there was nothing stored")
+                     + ". Learning is now off.")
+
     tools = [list_claude_sessions, attach_session, send_to_claude, start_claude_session,
              read_claude_reply, answer_claude, interrupt_claude, show_session, list_projects,
              screenshot, ui_elements, click_element, set_element_text, click, type_text,
              press_keys, scroll, open_app, open_url, image_search, open_path, list_windows, focus_window,
-             read_clipboard, remember,
+             read_clipboard, remember, set_learning, what_i_know, forget_me,
              browser_open, browser_look, browser_read, browser_screenshot, browser_click,
              browser_type, browser_press, browser_scroll, browser_back, browser_tabs,
              browser_switch_tab, browser_close_tab, show_browser, hide_browser, hand_over_tab,

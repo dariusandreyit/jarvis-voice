@@ -41,7 +41,11 @@ class Config:
     # What Jarvis calls you.
     user_name: str = "sir"
     # Names speech recognition should expect (your projects, friends, places), comma-separated.
+    # Filled in automatically when learn_about_you is on.
     vocab: str = ""
+    # May Jarvis learn how you talk and remember personal things? "ask" (on first start),
+    # "yes" or "no". Change it by voice: "you can / stop learning about me".
+    learn_about_you: str = "ask"
 
     # ── listening ──
     # "wake": act on speech that starts with the wake word, or any speech while

@@ -30,6 +30,19 @@ Uninstall him from Windows Settings, Apps.
 - **Your settings and memory** live in `%APPDATA%\Jarvis` (config.json, and in jarvis_home
   his memory and `about-you.md`, which describes how you talk). Updating or uninstalling
   leaves them alone.
+- **Updates are automatic.** Every few hours he checks this repo's GitHub releases. A new
+  version downloads in the background and installs itself when you're not talking to him,
+  not in a game or call, and no Claude session of his is working. He's back a minute
+  later. No command windows, nothing to click.
+- **Getting to know you (your choice).** On first start he asks whether he may learn
+  about you. If you say yes, he notes what you say to him and about once a day turns it
+  into a short profile (`about-you.md`): how you talk, what your "yes" sounds like, names
+  he mishears, your projects and people. That makes him understand you better over time.
+  It stays on your PC. Say "what do you know about me?" to hear it, "stop learning about
+  me" to pause it, or "forget everything about me" to delete it all (he asks first).
+- **To publish an update** (for everyone who installed him):
+  `powershell -ExecutionPolicy Bypass -File packaging\release.ps1 -Notes "What changed"`.
+  It runs the tests, builds, and uploads the installer as a GitHub release.
 - **To make the installer:** `powershell -ExecutionPolicy Bypass -File packaging\build.ps1`
   creates `packaging\output\JarvisSetup.exe`. It needs Inno Setup
   (`winget install JRSoftware.InnoSetup`).

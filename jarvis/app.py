@@ -586,6 +586,8 @@ class App:
     async def _brain_user_turn(self, said: str, addressed: bool = True, hint: str = "") -> None:
         if addressed:
             chime("ok")
+            from . import profile
+            profile.note(self.cfg, said)          # only with your permission
         self.status = "thinking"
         att = self.attached
         state = ""
@@ -1012,6 +1014,7 @@ class App:
         server, names = build_tools(self)
         self.brain = Brain(self.cfg.brain_model, self.cfg.user_name, server, names, self.say,
                            effort=self.cfg.brain_effort or None)
+        self.brain.learning = lambda: self.cfg.learn_about_you
         await self.brain.start()
         try:
             data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
@@ -1030,6 +1033,53 @@ class App:
     def _run_loop(self) -> None:
         asyncio.set_event_loop(self.loop)
         self.loop.run_forever()
+
+    # ── getting to know you (see profile.py for the protocol) ──
+    def _start_learning(self) -> None:
+        threading.Thread(target=self._learning_loop, daemon=True, name="learning").start()
+
+    def _learning_loop(self) -> None:
+        from . import profile
+        # 1. Ask once, when you're not in a game or a call (the box doesn't take focus).
+        while self.cfg.learn_about_you == "ask" and not self.quit_event.is_set():
+            if not self.gaming() and not self.calls.in_call and self.status == "listening":
+                import ctypes
+                MB_YESNO, MB_ICONQUESTION, MB_TOPMOST, IDYES = 0x4, 0x20, 0x40000, 6
+                answer = ctypes.windll.user32.MessageBoxW(
+                    None, profile.ASK_TEXT, "Jarvis: getting to know you",
+                    MB_YESNO | MB_ICONQUESTION | MB_TOPMOST)
+                self.cfg.learn_about_you = "yes" if answer == IDYES else "no"
+                self.cfg.save()
+                self.log("Learning about you: " + ("on." if answer == IDYES else
+                         "off. Say \"you can learn about me\" if you change your mind."))
+                break
+            self.quit_event.wait(20)
+        # 2. Now and then, while you're not talking to him, learn from what you've said.
+        while not self.quit_event.wait(1800):
+            if profile.due(self.cfg) and time.time() - self.last_exchange > 300:
+                try:
+                    asyncio.run_coroutine_threadsafe(
+                        profile.learn(self.cfg, self.cfg.brain_model, self.log), self.loop
+                    ).result(timeout=300)
+                except Exception as e:
+                    self.log(f"(couldn't learn from today's conversations: {e})")
+
+    def forget_conversation(self) -> None:
+        """After "forget everything about me": a fresh brain, and its old transcripts gone."""
+        async def go():
+            from .brain import _read_session
+            from .config import CLAUDE_DIR
+            from .sessions import encode_cwd
+            await self.brain.reset()
+            keep = _read_session()[0] or ""
+            folder = CLAUDE_DIR / "projects" / encode_cwd(str(HOME))
+            for f in folder.glob("*.jsonl"):
+                if f.stem != keep:
+                    try:
+                        f.unlink()
+                    except OSError:
+                        pass
+        self.submit(go())
 
     def _start_updater(self) -> None:
         """Installed app: update himself from GitHub releases when you're not using him."""
@@ -1085,6 +1135,7 @@ class App:
                 self.log("Smart Turn on: I'll answer as soon as you sound finished.")
         self._maybe_fetch_gpu()
         self._start_updater()
+        self._start_learning()
         self.watcher.start()
         self.calls.start()
         self.submit(self._watch_convo())
