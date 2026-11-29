@@ -1,0 +1,21 @@
+# Claude Code as a library (bundles the Claude Code engine; uses your Claude login)
+claude-agent-sdk>=0.2.189
+# ears
+sounddevice>=0.5
+numpy>=2.0
+faster-whisper>=1.2
+SpeechRecognition>=3.10
+# voice
+edge-tts>=7.0
+pywin32>=306
+# hands and eyes
+pyautogui>=0.9.54
+pyperclip>=1.9
+uiautomation>=2.0.20
+mss>=9.0
+pillow>=10.0
+pynput>=1.7
+# tests
+pytest>=8.0
+playwright>=1.50        # Jarvis's own off-screen browser (uses your installed Edge)
+pycaw>=20240210         # which apps are using the mic (are you in a call?)
