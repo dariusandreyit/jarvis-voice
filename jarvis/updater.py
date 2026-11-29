@@ -60,7 +60,7 @@ def latest(repo: str) -> dict | None:
 
 def download(info: dict) -> Path:
     folder = Path(tempfile.gettempdir()) / "JarvisUpdate"
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     dest = folder / f"JarvisSetup-{info['version']}.exe"
     if dest.exists() and dest.stat().st_size == info["size"] and _digest_ok(dest, info):
         return dest

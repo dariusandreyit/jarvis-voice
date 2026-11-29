@@ -63,7 +63,7 @@ def no_console_logging() -> None:
     """Under pythonw (shortcuts) there is no console: send output to a log file."""
     if sys.stdout is None or sys.stderr is None:
         from .config import HOME
-        HOME.mkdir(exist_ok=True)
+        HOME.mkdir(parents=True, exist_ok=True)   # first start on a new PC
         log = open(HOME / "jarvis.log", "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stdout or log
         sys.stderr = sys.stderr or log
