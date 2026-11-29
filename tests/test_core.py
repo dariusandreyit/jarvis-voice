@@ -127,6 +127,9 @@ def _fake_app():
     a.convo_until = 0.0
     a._convo_open = False
     a.jarvis_asked_at = 0.0
+    a._unanswered = None
+    a._voice_at = 0.0
+    a._event_session = ""
     a._silent_streak = 0
     a._last_silent = a._last_answered = None
     a._missed = []
@@ -689,3 +692,152 @@ def test_learning_writes_profile_and_forgets(monkeypatch, tmp_path):
     gone = profile.forget(cfg)
     assert "about-you.md" in gone and "heard.jsonl" in gone and "vocab setting" in gone
     assert not profile.ABOUT.exists() and not profile.HEARD.exists() and cfg.vocab == ""
+
+
+# ── unanswered questions: follow up once after 5 quiet seconds ──
+
+def _asking_app(question="Shall I send it?"):
+    import threading
+    a, appmod = _fake_app()
+    a.listener = types.SimpleNamespace(muted=threading.Event())
+    a.speaker.last_spoken = question
+    a._speech_ended()                     # he has just finished asking
+    return a, appmod
+
+
+def test_followup_choice_phrases():
+    from jarvis.fastpath import followup_choice
+    for s in ("scrap it", "Scrap that.", "nah, drop it", "forget it", "no", "never mind",
+              "just leave it", "I don't want to answer", "skip it"):
+        assert followup_choice(s) == "scrap", s
+    for s in ("yes", "yeah", "I'll answer", "let me answer", "hang on", "give me a second",
+              "no, I'll answer it"):
+        assert followup_choice(s) == "answer", s
+    for s in ("the blue one", "yeah send it", "use the portfolio folder"):
+        assert followup_choice(s) is None, s
+
+
+def test_followup_after_five_quiet_seconds_and_only_once():
+    from jarvis.fastpath import FOLLOW_UP
+    a, _ = _asking_app()
+    t0 = a._unanswered["at"]
+    a._check_unanswered(t0 + 4.9)
+    assert a.said == []                                  # not yet
+    a._check_unanswered(t0 + 5.1)
+    assert a.said == [FOLLOW_UP]
+    # The follow-up is itself a question: it must not start another round.
+    a.speaker.last_spoken = FOLLOW_UP
+    a._speech_ended()
+    for dt in (10, 20, 40):
+        a._check_unanswered(t0 + dt)
+    assert a.said == [FOLLOW_UP]
+
+
+def test_clock_starts_after_he_stops_and_waits_while_you_talk():
+    from jarvis.fastpath import FOLLOW_UP
+    a, _ = _asking_app()
+    t0 = a._unanswered["at"]
+    a.speaker.speaking = True                            # still speaking: never
+    a._check_unanswered(t0 + 9)
+    assert a.said == []
+    a.speaker.speaking = False
+    a._voice_at = t0 + 4                                 # you started talking at 4 s...
+    a.status = "hearing"                                 # ...and you're mid-sentence
+    a._check_unanswered(t0 + 8)
+    assert a.said == []
+    a.status = "listening"                               # you stopped at 6 s (noise only)
+    a._voice_at = t0 + 6
+    a._check_unanswered(t0 + 10)
+    assert a.said == []                                  # only 4 s of quiet
+    a._check_unanswered(t0 + 11.2)
+    assert a.said == [FOLLOW_UP]
+
+
+def test_answering_in_time_means_no_followup():
+    a, _ = _asking_app("Which project, the portfolio or Booky?")
+    t0 = a._unanswered["at"]
+    asyncio.run(a.handle_text("the portfolio"))
+    assert a.handled == ["the portfolio"] and a._unanswered is None
+    a._check_unanswered(t0 + 30)
+    assert a.said == []
+
+
+def test_scrap_it_drops_the_question_and_the_staged_prompt():
+    a, appmod = _asking_app()
+    sent = []
+
+    async def deliver(prompt, target):
+        sent.append(prompt)
+        return "Sent."
+    a.deliver = deliver
+    a.pending = a.draft = appmod.Pending("confirm_send", prompt="add dark mode",
+                                         target={"kind": "desktop", "name": "site"})
+    a._check_unanswered(a._unanswered["at"] + 6)
+    asyncio.run(a.handle_text("scrap it"))
+    assert a.pending is None and a.draft is None and sent == []
+    assert a.said[-1] == "Scrapped." and a._unanswered is None
+    asyncio.run(a.handle_text("send it"))                # nothing left to send
+    assert sent == []
+
+
+def test_silence_is_never_a_yes():
+    a, appmod = _asking_app()
+    sent = []
+
+    async def deliver(prompt, target):
+        sent.append(prompt)
+        return "Sent."
+    a.deliver = deliver
+    a.pending = a.draft = appmod.Pending("confirm_send", prompt="delete the old branch",
+                                         target={"kind": "desktop", "name": "site"})
+    t0 = a._unanswered["at"]
+    a._check_unanswered(t0 + 6)                          # follow-up asked
+    a._check_unanswered(t0 + 6 + a.FOLLOW_UP_WAIT + 1)   # ...and nobody ever answers
+    assert a._unanswered is None
+    assert sent == [] and a.pending is not None          # still waiting, never sent
+
+
+def test_yes_to_the_followup_means_answer_not_send():
+    a, appmod = _asking_app()
+    sent = []
+
+    async def deliver(prompt, target):
+        sent.append(prompt)
+        return "Sent."
+    a.deliver = deliver
+    a.pending = a.draft = appmod.Pending("confirm_send", prompt="add dark mode",
+                                         target={"kind": "desktop", "name": "site"})
+    a._check_unanswered(a._unanswered["at"] + 6)
+    asyncio.run(a.handle_text("yeah"))                   # "yes, I want to answer"
+    assert sent == [] and a.said[-1] == "Go ahead." and a.pending is not None
+    asyncio.run(a.handle_text("yes, send it"))           # the real answer
+    assert sent == ["add dark mode"]
+
+
+def test_scrap_denies_a_claude_permission_waiting_on_it():
+    a, appmod = _asking_app("Claude wants to run the tests. Allow it?")
+
+    async def go():
+        fut = asyncio.get_running_loop().create_future()
+        a.pending = appmod.Pending("permission", future=fut)
+        a._check_unanswered(a._unanswered["at"] + 6)
+        await a.handle_text("nah, drop it")
+        return fut.result()
+    assert asyncio.run(go()) == "no"
+    assert a.pending is None
+
+
+def test_claude_question_with_options_counts_as_a_question():
+    import threading
+    a, appmod = _fake_app()
+    a.listener = types.SimpleNamespace(muted=threading.Event())
+    a.pending = appmod.Pending("question", options=["Tabs", "Spaces"])
+    a.speaker.last_spoken = "Options: Tabs; Spaces."    # no question mark at the end
+    a._speech_ended()
+    assert a._unanswered is not None
+    a._check_unanswered(a._unanswered["at"] + 6)
+    assert a.pending.followed_up
+    a.speaker.last_spoken = "Something else."            # the same question doesn't re-arm
+    a._unanswered = None
+    a._speech_ended()
+    assert a._unanswered is None

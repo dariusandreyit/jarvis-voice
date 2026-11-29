@@ -113,6 +113,33 @@ def is_no(text: str) -> bool:
     return bool(_NO.match(normalise(text)))
 
 
+# ── a question nobody answered ──
+# Said once, five seconds after a question of his gets no answer. Never repeated.
+FOLLOW_UP = "Do you want to answer that, or shall I scrap it?"
+_SCRAP = re.compile(
+    r"^(?:(?:no|nah|nope)\s+)?(?:just\s+)?(?:scrap|drop|bin|ditch|skip|forget|cancel|leave|ignore)"
+    r"(?:\s+(?:it|that|this|the question))?\b"
+    r"|^(?:no|nah|nope|no thanks|never ?mind|don'?t worry(?: about it)?|not now)$")
+_WANT_TO_ANSWER = re.compile(
+    r"\b(?:answer|hang on|hold on|one sec(?:ond)?|give me a (?:sec(?:ond)?|minute|moment)|"
+    r"let me think|wait)\b"
+    r"|^(?:yes|yeah|yep|yup|sure|ok|okay|go on)(?:\s+(?:please|i do|sir))?$")
+
+
+def followup_choice(text: str) -> str | None:
+    """Your reply to FOLLOW_UP: "scrap", "answer", or None (then it's probably the answer
+    itself). A bare "yes" means "I'll answer", never "yes" to the original question."""
+    t = normalise(text).strip(" .!?,")
+    t = re.sub(r"[.,!?]", "", t)
+    if re.search(r"\b(?:don'?t|not|won'?t|no need to)\s+(?:\w+\s+){0,2}answer", t):
+        return "scrap"                    # "I don't want to answer"
+    if _SCRAP.search(t):
+        return "scrap"
+    if _WANT_TO_ANSWER.search(t):
+        return "answer"
+    return None
+
+
 _SIMPLE = {
     "copy": "ctrl+c", "copy that": "ctrl+c", "paste": "ctrl+v", "paste it": "ctrl+v",
     "cut": "ctrl+x", "undo": "ctrl+z", "undo that": "ctrl+z", "redo": "ctrl+y",

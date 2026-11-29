@@ -43,6 +43,8 @@ class Pending:
     project_path: str = ""
     model: str | None = None       # for confirm_start
     effort: str | None = None
+    created: float = field(default_factory=time.time)
+    followed_up: bool = False      # he already asked "answer it or scrap it?" about this one
 
 
 ADDRESSING = HOME / "addressing.md"     # his mistakes about who you were talking to
@@ -65,6 +67,10 @@ class App:
         self.convo_until = 0.0                     # no wake word needed until then
         self._convo_open = False
         self.jarvis_asked_at = 0.0                 # when he last finished a question
+        # His last question, while it waits for an answer (see _check_unanswered).
+        self._unanswered: dict | None = None
+        self._voice_at = 0.0                       # last moment the mic heard a voice
+        self._event_session = ""                   # session an event report was about
         self._silent_streak = 0                    # lines in a row that weren't for him
         self._last_silent: tuple[str, float] | None = None
         self._last_answered: tuple[str, float] | None = None
@@ -142,15 +148,27 @@ class App:
     def _speech_ended(self) -> None:
         self.listener.muted.clear()
         now = self.speech_ended_at = self.last_exchange = time.time()
-        if self.speaker.last_spoken.rstrip().endswith("?"):
+        spoken = self.speaker.last_spoken.strip()
+        p = self.pending
+        # A question: ends with "?", or he just put one to you that's waiting on your
+        # answer (Claude's questions end with "Options: ...").
+        fresh_pending = p is not None and not p.followed_up and now - p.created < 30
+        if spoken.endswith("?") or fresh_pending:
             self.jarvis_asked_at = now
             self.open_convo(90)                  # he asked you something: wait for it
+            if fastpath.FOLLOW_UP not in spoken:
+                # The 5-second clock starts now, after he's finished speaking.
+                self._unanswered = {
+                    "question": spoken, "at": now, "followed_up": False,
+                    "session": self._event_session if self.turn_origin == "event" else ""}
         else:
             self.open_convo(60)                  # you often think before carrying on
         self.status = "sleeping" if self.paused else "listening"
 
     def _on_level(self, rms: float, speech: bool) -> None:
         self.level = rms
+        if speech:
+            self._voice_at = time.time()         # you're talking: no follow-up mid-sentence
         if speech and self.status == "listening":
             self.status = "hearing"
 
@@ -386,6 +404,55 @@ class App:
                 or self._hold is not None or self.status in ("hearing", "transcribing")
             if self._convo_open and not busy and time.time() > self.convo_until:
                 self.close_convo()
+            self._check_unanswered()
+
+    FOLLOW_UP_AFTER = 5.0      # seconds of quiet after his question
+    FOLLOW_UP_WAIT = 60.0      # how long the follow-up waits for "answer" / "scrap it"
+
+    def _check_unanswered(self, now: float | None = None) -> None:
+        """He asked something and got no answer: after 5 quiet seconds, ask once whether
+        you want to answer or he should scrap it. Silence is never taken as a yes."""
+        u = self._unanswered
+        if u is None:
+            return
+        now = now or time.time()
+        if u["followed_up"]:
+            if now - u["followup_at"] > self.FOLLOW_UP_WAIT:
+                self._unanswered = None          # stop waiting; nothing is done for you
+            return
+        busy = (self.speaker.speaking or self.paused or self._hold is not None
+                or self.status in ("hearing", "transcribing", "thinking")
+                or (self.brain is not None and self.brain.busy))
+        if busy:
+            return
+        # Counted from his question, or from the last time you made a sound after it.
+        if now - max(u["at"], self._voice_at) < self.FOLLOW_UP_AFTER:
+            return
+        u["followed_up"], u["followup_at"] = True, now
+        if self.pending is not None:
+            self.pending.followed_up = True      # never chase the same thing twice
+        self.log("(no answer to my question)")
+        self.say(fastpath.FOLLOW_UP)
+
+    async def _scrap_question(self, u: dict) -> None:
+        """"Scrap it": drop the question and whatever was waiting on it."""
+        p, self.pending = self.pending, None
+        if p is not None:
+            if p.future and not p.future.done():
+                # Claude asked through him: a permission is denied, a question declined.
+                p.future.set_result("no" if p.kind == "permission" else
+                                    "The user chose not to answer. Drop this question.")
+            if p.kind in ("confirm_send", "confirm_start"):
+                self.draft = None                # the staged prompt is NOT sent
+        if u.get("session"):
+            self.open_questions.pop(u["session"], None)
+        if self.brain is not None and hasattr(self.brain, "note"):
+            self.brain.note("You", f"(Scrap your question \"{u['question'][:150]}\" and "
+                                   "anything waiting on it. Don't bring it up again.)")
+        self.jarvis_asked_at = 0.0
+        self.convo_until = min(self.convo_until, time.time() + 8)
+        self.log("(scrapped the unanswered question)")
+        self.say("Scrapped.")
 
     def _note_addressing(self, kind: str, text: str) -> None:
         """Remember a mistake so the brain's judgement fits how you talk."""
@@ -446,6 +513,7 @@ class App:
         # "I wasn't talking to you": counts whenever he's just spoken, call or not.
         recently_spoke = self.speaker.speaking or now - self.speech_ended_at < 20 or busy_for_you
         if kind == "not_you" and recently_spoke:
+            self._unanswered = None              # don't chase you about it
             self.speaker.stop()
             if self.brain is not None and self.brain.busy:
                 await self.brain.interrupt()
@@ -501,6 +569,20 @@ class App:
         if woken or forced or answering or calling_him:
             self._silent_streak = 0
         self.open_convo(60)
+        # You said something to him, so his question isn't hanging any more. If he'd
+        # already asked "answer it or scrap it?", this is your choice.
+        u, self._unanswered = self._unanswered, None
+        if u is not None and u["followed_up"] and now - u["followup_at"] < self.FOLLOW_UP_WAIT:
+            choice = fastpath.followup_choice(said)
+            if choice == "scrap":
+                await self._scrap_question(u)
+                return
+            if choice == "answer":
+                self.jarvis_asked_at = time.time()   # your next words answer the question
+                self.open_convo(90)
+                self.say("Go ahead.")
+                return
+            # Otherwise these words are the answer itself: carry on as normal.
         # You come first: anything Jarvis was about to report can wait.
         if self.brain is not None:
             self.brain.drop_queued_events()
@@ -988,6 +1070,7 @@ class App:
                     options = [o.get("label", "") for o in (qs[0].get("options") or [])]
             self.open_questions[s.name] = {"detail": ev.detail or ev.recap.final_text[-300:],
                                            "options": options}
+            self._event_session = s.name             # if he asks about it, it's this one
         if not attached:
             # Other sessions: one short line, no AI round trip, never talks over you.
             if self.cfg.watch_all_sessions and not self.brain.busy and not self.speaker.speaking:

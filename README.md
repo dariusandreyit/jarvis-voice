@@ -102,6 +102,12 @@ listening.
 - **Catching up:** if he ignored something and you then say his name (or "he's not
   listening"), he picks up what you said in the last minute.
 - **A real yes:** "yeah, send it" confirms. "Okay, I don't think it's listening…" doesn't.
+- **Unanswered questions:** if he asks you something and you say nothing for 5 seconds
+  after he finishes speaking, he asks once: "Do you want to answer that, or shall I scrap
+  it?" Say "scrap it" (or "drop it", "never mind") and he drops the question and anything
+  waiting on it: a staged prompt isn't sent, and a Claude permission is denied. "I'll
+  answer" / "yeah" gets "Go ahead." Silence never counts as a yes, and he won't ask twice.
+  He doesn't count while you're talking.
 - **Ending it:** "that's all", "never mind" or "bye Jarvis" ends the conversation.
 - **Telling him off:** "I wasn't talking to you" stops him at once. He notes the mistake
   (`jarvis_home\addressing.md`) and learns from it. So does having to repeat yourself
